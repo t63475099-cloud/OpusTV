@@ -16,7 +16,8 @@ import { useHistoryStore } from "@/lib/history";
 import VideoSocial from "@/components/VideoSocial";
 import RelatedInfinite from "@/components/RelatedInfinite";
 import { useEventStore } from "@/lib/eventCoins";
-import { useOfflineQueue } from "@/lib/offlineQueue";
+import { useOfflineQueue, tryDownloadSource } from "@/lib/offlineQueue";
+import ProgressDownloadButton from "@/components/download/ProgressDownloadButton";
 import { useSettingsStore } from "@/lib/settings";
 import { pickBestServerIndex } from "@/lib/i18n/messages";
 import type { LocaleCode } from "@/lib/i18n/types";
@@ -464,23 +465,52 @@ export default function WatchPageClient({
                   >
                     {laterHas ? "Đã lưu xem sau" : "Xem sau"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useOfflineQueue.getState().add({
-                        slug: movie.slug,
-                        name: movie.name,
-                        poster: movie.poster_url || movie.thumb_url,
-                        episodeName: currentEpisode?.name,
-                        episodeSlug: currentEpisode?.slug,
-                        quality: movie.quality || "HD",
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-sm bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-emerald-500/50"
-                  >
-                    <Download className="w-4 h-4" />
-                    Tải offline
-                  </button>
+                  <div className="w-full max-w-[310px] sm:max-w-none">
+                    <ProgressDownloadButton
+                      fileName={`${movie.name}${currentEpisode?.name ? ` · ${currentEpisode.name}` : ""}.mp4`}
+                      fileSizeLabel={movie.quality || "HD"}
+                      onStart={() => {
+                        const id = useOfflineQueue.getState().add({
+                          slug: movie.slug,
+                          name: movie.name,
+                          poster: movie.poster_url || movie.thumb_url,
+                          episodeName: currentEpisode?.name,
+                          episodeSlug: currentEpisode?.slug,
+                          quality: movie.quality || "HD",
+                          sourceUrl: m3u8 || undefined,
+                        });
+                        const ctrl = new AbortController();
+                        (window as unknown as { __opusDlAbort?: AbortController }).__opusDlAbort = ctrl;
+                        const url = m3u8;
+                        if (url) {
+                          void tryDownloadSource(
+                            url,
+                            `${movie.slug}-${currentEpisode?.slug || "full"}.m3u8`,
+                            (ratio) => {
+                              useOfflineQueue.getState().setProgress(id, Math.round(ratio * 100));
+                            },
+                            ctrl.signal,
+                          ).then((result) => {
+                            if (result !== "failed") {
+                              useOfflineQueue.getState().markDone(id);
+                            } else {
+                              useOfflineQueue.getState().setProgress(id, 100, "done");
+                            }
+                          });
+                        }
+                      }}
+                      onCancel={() => {
+                        const id = `${movie.slug}:${currentEpisode?.slug || "full"}`;
+                        useOfflineQueue.getState().cancel(id);
+                        const ctrl = (window as unknown as { __opusDlAbort?: AbortController }).__opusDlAbort;
+                        ctrl?.abort();
+                      }}
+                      onComplete={() => {
+                        const id = `${movie.slug}:${currentEpisode?.slug || "full"}`;
+                        useOfflineQueue.getState().markDone(id);
+                      }}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={copyLink}

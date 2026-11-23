@@ -82,10 +82,10 @@ export default function OfflineDownloads() {
               <p className="text-[10px] text-zinc-500 mt-1 flex items-center gap-1">
                 {it.status === "done" ? (
                   <>
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Sẵn sàng xem offline (giả lập)
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Đã lưu / sẵn sàng offline
                   </>
                 ) : (
-                  <>Đang tải {it.progress}%</>
+                  <>{it.status === "canceled" ? "Đã hủy" : `Đang tải ${it.progress}%`}</>
                 )}
               </p>
             </div>

@@ -10,6 +10,17 @@ export const FAMILY_DEFAULT_MAX_MEMBERS = 5;
 export const FAMILY_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const FAMILY_REINVITE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
+/** Gói key đủ điều kiện làm chủ nhóm: từ 6 tháng trở lên (khớp mua-key). */
+export const FAMILY_OWNER_MIN_REMAINING_SEC = 180 * 24 * 60 * 60; // 6 tháng
+export const FAMILY_OWNER_ELIGIBLE_TIERS = [
+  "6M",
+  "1Y",
+  "3Y",
+  "10Y",
+  "LIFETIME",
+  "LIFE",
+] as const;
+
 export type FamilyGroupStatus = "ACTIVE" | "SUSPENDED" | "DISBANDED";
 export type FamilyMemberRole = "OWNER" | "MEMBER";
 export type FamilyMemberStatus =
@@ -241,6 +252,10 @@ type PersonalVip = {
   expiresAt: string | null;
   username: string;
   locked: boolean;
+  /** Giây còn lại của Pro cá nhân (lifetime = rất lớn). */
+  remainingSec: number;
+  /** Đủ điều kiện tạo/duy trì Gói gia đình: lifetime hoặc còn ≥ 6 tháng. */
+  familyEligible: boolean;
 };
 
 export async function loadPersonalVip(userId: number): Promise<PersonalVip | null> {
@@ -276,12 +291,26 @@ export async function loadPersonalVip(userId: number): Promise<PersonalVip | nul
   // Trạng thái khóa tài khoản: mặc định false ở Bước 2 (chưa gắn bảng ban thống nhất).
   const locked = false;
 
+  let remainingSec = 0;
+  if (isLifetime) {
+    remainingSec = FAMILY_OWNER_MIN_REMAINING_SEC * 100; // coi như vô hạn cho so sánh
+  } else if (expiresAt) {
+    const ms = new Date(expiresAt).getTime() - Date.now();
+    remainingSec = Math.max(0, Math.floor(ms / 1000));
+  }
+
+  // Chủ nhóm / chia sẻ Pro gia đình: lifetime hoặc còn ít nhất 6 tháng (đồng bộ gói key 6M+).
+  const familyEligible =
+    hasPro && !locked && (isLifetime || remainingSec >= FAMILY_OWNER_MIN_REMAINING_SEC);
+
   return {
     hasPro,
     isLifetime,
     expiresAt,
     username: asString(r.username),
     locked,
+    remainingSec,
+    familyEligible,
   };
 }
 
@@ -356,7 +385,7 @@ export async function hasEffectiveProAccess(userId: number): Promise<EffectivePr
   }
 
   const ownerVip = await loadPersonalVip(ownerId);
-  if (!ownerVip || ownerVip.locked || !ownerVip.hasPro) {
+  if (!ownerVip || ownerVip.locked || !ownerVip.familyEligible) {
     return {
       ...empty,
       personalExpiresAt: personal.expiresAt,
@@ -474,6 +503,13 @@ async function assertNoOpenInviteCooldown(
 }
 
 /** Tạo nhóm — chỉ user đang có Pro cá nhân, chưa ACTIVE ở nhóm khác, chưa làm owner ACTIVE. */
+
+/** Public: user đủ điều kiện làm chủ / duy trì chia sẻ Gói gia đình (key ≥ 6 tháng hoặc lifetime). */
+export async function isFamilyOwnerEligible(userId: number): Promise<boolean> {
+  const p = await loadPersonalVip(userId);
+  return Boolean(p && p.familyEligible);
+}
+
 export async function createFamilyGroup(
   actorUserId: number,
   nameRaw: string,
@@ -507,6 +543,14 @@ export async function createFamilyGroup(
       ok: false,
       code: "NO_PRO",
       error: "Chỉ tài khoản đang có Pro cá nhân mới tạo được nhóm gia đình.",
+    };
+  }
+  if (!personal.familyEligible) {
+    return {
+      ok: false,
+      code: "TIER_TOO_LOW",
+      error:
+        "Gói gia đình chỉ dành cho key từ 6 tháng trở lên (6 Tháng, 1 Năm, 3 Năm, 10 Năm hoặc Vĩnh viễn). Gia hạn/mua key đủ hạng tại /mua-key.",
     };
   }
 
@@ -737,7 +781,7 @@ export async function respondToInvite(
   }
 
   const ownerVip = await loadPersonalVip(asInt(row.owner_user_id));
-  if (!ownerVip?.hasPro || ownerVip.locked) {
+  if (!ownerVip?.familyEligible || ownerVip.locked) {
     return {
       ok: false,
       code: "OWNER_NO_PRO",

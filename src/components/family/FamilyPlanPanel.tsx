@@ -318,6 +318,10 @@ export default function FamilyPlanPanel() {
       <header className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Gói gia đình</h1>
+        <p className="mt-1 text-xs text-zinc-500">
+          Chỉ chủ nhóm có key từ <span className="text-zinc-300">6 tháng trở lên</span> mới tạo và chia sẻ Pro.
+          Thành viên nhận Pro kế thừa khi chủ nhóm còn đủ điều kiện.
+        </p>
           <p className="mt-1 text-sm text-foreground-muted">
             Chia sẻ Pro trong nhóm. Tối đa {group?.maxMembers ?? 5} thành viên (không tính chủ nhóm).
           </p>

@@ -50,6 +50,7 @@ import {
   Info,
   HelpCircle,
   KeyRound,
+  Users,
 } from "lucide-react";
 
 type Section =
@@ -521,6 +522,16 @@ function SettingsInner() {
               <span className="flex items-center gap-2 font-semibold">
                 <KeyRound className="h-5 w-5" strokeWidth={1.75} />
                 Mua Key
+              </span>
+              <span className="text-sm text-foreground-muted">Mở →</span>
+            </Link>
+            <Link
+              href="/tai-khoan/goi-gia-dinh"
+              className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface-elevated/40 px-4 py-4 text-foreground transition hover:bg-surface-elevated"
+            >
+              <span className="flex items-center gap-2 font-semibold">
+                <Users className="h-5 w-5" strokeWidth={1.75} />
+                Gói gia đình
               </span>
               <span className="text-sm text-foreground-muted">Mở →</span>
             </Link>

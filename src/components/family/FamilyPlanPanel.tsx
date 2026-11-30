@@ -17,6 +17,7 @@ import {
   Shield,
   AlertCircle,
   Inbox,
+  ArrowLeft,
 } from "lucide-react";
 
 type ProAccessSource = "none" | "personal" | "family";
@@ -314,6 +315,16 @@ export default function FamilyPlanPanel() {
           {toast.text}
         </div>
       ) : null}
+
+      <div className="mb-1">
+        <Link
+          href="/tai-khoan"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-foreground-muted transition hover:bg-white/5 hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" strokeWidth={2} />
+          Quay lại Tài khoản
+        </Link>
+      </div>
 
       <header className="flex items-start justify-between gap-3">
         <div>

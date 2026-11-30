@@ -15,9 +15,12 @@ interface MovieCardProps {
 }
 
 export default function MovieCard({ movie, priority = false }: MovieCardProps) {
+  const effectiveHasVip = useVipAccess((s) => s.effectiveHasVip);
   const isLifetime = useVipAccess((s) => s.isLifetime);
   const vipExpiresAt = useVipAccess((s) => s.vipExpiresAt);
-  const locked = !isVipActive({ isLifetime, expiresAtMs: vipExpiresAt });
+  const hasVipAccess =
+    effectiveHasVip || isVipActive({ isLifetime, expiresAtMs: vipExpiresAt });
+  const locked = !hasVipAccess;
   const poster = getImageUrl(movie.poster_url || movie.thumb_url);
   const subtitle = [movie.origin_name, movie.year].filter(Boolean).join(" · ");
 

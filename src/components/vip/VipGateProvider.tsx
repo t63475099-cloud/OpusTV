@@ -14,10 +14,12 @@ export function VipGateProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "";
   const router = useRouter();
   const username = useAccountStore((s) => s.username);
+  const setFromServer = useVipAccess((s) => s.setFromServer);
+  const effectiveHasVip = useVipAccess((s) => s.effectiveHasVip);
   const isLifetime = useVipAccess((s) => s.isLifetime);
   const vipExpiresAt = useVipAccess((s) => s.vipExpiresAt);
-  const setFromServer = useVipAccess((s) => s.setFromServer);
-  const hasVipAccess = isVipActive({ isLifetime, expiresAtMs: vipExpiresAt });
+  const hasVipAccess =
+    effectiveHasVip || isVipActive({ isLifetime, expiresAtMs: vipExpiresAt });
   const [gateOpen, setGateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [redeemOpen, setRedeemOpen] = useState(false);
@@ -33,6 +35,9 @@ export function VipGateProvider({ children }: { children: React.ReactNode }) {
             isLifetime: d.isLifetime,
             vipExpiresAt: d.vipExpiresAt,
             coins: d.coins,
+            hasVip: Boolean(d.hasVip),
+            source: d.source === "family" || d.source === "personal" ? d.source : "none",
+            familyOwnerUsername: d.familyOwnerUsername ?? null,
           });
         }
       })

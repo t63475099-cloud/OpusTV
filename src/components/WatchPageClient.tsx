@@ -483,9 +483,12 @@ export default function WatchPageClient({
                         (window as unknown as { __opusDlAbort?: AbortController }).__opusDlAbort = ctrl;
                         const url = m3u8;
                         if (url) {
+                          const safeTitle = `${movie.name}${currentEpisode?.name ? ` - ${currentEpisode.name}` : ""}`
+                            .replace(/[\\/:*?"<>|]+/g, "_")
+                            .slice(0, 120);
                           void tryDownloadSource(
                             url,
-                            `${movie.slug}-${currentEpisode?.slug || "full"}.m3u8`,
+                            `${safeTitle || movie.slug}-${currentEpisode?.slug || "full"}.mp4`,
                             (ratio) => {
                               useOfflineQueue.getState().setProgress(id, Math.round(ratio * 100));
                             },

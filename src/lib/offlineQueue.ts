@@ -13,7 +13,7 @@ export interface OfflineItem {
   quality: string;
   sourceUrl?: string;
   addedAt: number;
-  progress: number; // 0-100
+  progress: number;
   status: "queued" | "downloading" | "done" | "failed" | "canceled";
 }
 
@@ -129,7 +129,61 @@ export const useOfflineQueue = create<OfflineState>()(
   ),
 );
 
-/** Try open/save source URL (m3u8/mp4). Browsers block bulk HLS; we still fetch blob when possible. */
+/** Luôn lưu với đuôi .mp4 (bỏ .m3u8 / đuôi lạ). */
+export function ensureMp4FileName(name: string): string {
+  const cleaned = (name || "opus-video")
+    .replace(/[^\w.\-() \[\]\u00C0-\u024F\u1E00-\u1EFF]+/gi, "_")
+    .replace(/\.m3u8$/i, "")
+    .replace(/\.ts$/i, "")
+    .replace(/\.mpd$/i, "")
+    .trim();
+  const base = cleaned.replace(/\.mp4$/i, "") || "opus-video";
+  return `${base}.mp4`;
+}
+
+function isLikelyPlaylist(text: string): boolean {
+  const head = text.slice(0, 400).toUpperCase();
+  return head.includes("#EXTM3U") || head.includes("#EXT-X-");
+}
+
+function isLikelyVideoBlob(blob: Blob, contentType: string): boolean {
+  const ct = (contentType || blob.type || "").toLowerCase();
+  if (ct.includes("mpegurl") || ct.includes("application/vnd.apple")) return false;
+  if (ct.includes("video/") || ct.includes("mp4") || ct.includes("octet-stream")) return true;
+  if (blob.size > 512_000) return true;
+  return false;
+}
+
+/** Thử đổi URL HLS sang file mp4 trực tiếp nếu CDN hỗ trợ. */
+function candidateMp4Urls(source: string): string[] {
+  const out: string[] = [];
+  const add = (u: string) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+  add(source);
+  try {
+    const u = new URL(source);
+    const path = u.pathname;
+    if (/\.m3u8$/i.test(path)) {
+      u.pathname = path.replace(/\.m3u8$/i, ".mp4");
+      add(u.toString());
+      u.pathname = path.replace(/\.m3u8$/i, "/index.mp4");
+      add(u.toString());
+    }
+    if (/\.mpd$/i.test(path)) {
+      u.pathname = path.replace(/\.mpd$/i, ".mp4");
+      add(u.toString());
+    }
+  } catch {
+    add(source.replace(/\.m3u8(\?|$)/i, ".mp4$1"));
+  }
+  return out;
+}
+
+/**
+ * Tải nguồn video và lưu file .mp4.
+ * Ưu tiên URL/mp4 thật; tránh lưu playlist m3u8 dưới tên mp4.
+ */
 export async function tryDownloadSource(
   url: string,
   fileName: string,
@@ -137,54 +191,92 @@ export async function tryDownloadSource(
   signal?: AbortSignal,
 ): Promise<"saved" | "opened" | "failed"> {
   if (!url) return "failed";
-  try {
-    const res = await fetch(url, {
-      mode: "cors",
-      credentials: "omit",
-      signal,
-    });
-    if (!res.ok) throw new Error(String(res.status));
-    const total = Number(res.headers.get("content-length") || 0);
-    if (!res.body) {
-      const blob = await res.blob();
-      onProgress?.(1);
-      triggerSave(blob, fileName);
-      return "saved";
-    }
-    const reader = res.body.getReader();
-    const chunks: BlobPart[] = [];
-    let received = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.length;
-        if (total > 0) onProgress?.(Math.min(0.99, received / total));
-        else onProgress?.(Math.min(0.95, received / (received + 500_000)));
-      }
-    }
-    onProgress?.(1);
-    const blob = new Blob(chunks, {
-      type: res.headers.get("content-type") || "application/octet-stream",
-    });
-    triggerSave(blob, fileName);
-    return "saved";
-  } catch {
+  const mp4Name = ensureMp4FileName(fileName);
+  const candidates = candidateMp4Urls(url);
+
+  for (const candidate of candidates) {
     try {
-      const a = document.createElement("a");
-      a.href = url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const res = await fetch(candidate, {
+        mode: "cors",
+        credentials: "omit",
+        signal,
+      });
+      if (!res.ok) continue;
+
+      const contentType = res.headers.get("content-type") || "";
+      const total = Number(res.headers.get("content-length") || 0);
+
+      if (!res.body) {
+        const blob = await res.blob();
+        if (isLikelyPlaylist(await blob.slice(0, 200).text().catch(() => ""))) {
+          continue;
+        }
+        if (!isLikelyVideoBlob(blob, contentType) && candidates.length > 1 && candidate !== url) {
+          continue;
+        }
+        onProgress?.(1);
+        triggerSave(
+          new Blob([blob], { type: "video/mp4" }),
+          mp4Name,
+        );
+        return "saved";
+      }
+
+      const reader = res.body.getReader();
+      const chunks: BlobPart[] = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.length;
+          if (total > 0) onProgress?.(Math.min(0.99, received / total));
+          else onProgress?.(Math.min(0.95, received / (received + 500_000)));
+        }
+      }
+
+      const blob = new Blob(chunks, {
+        type: contentType || "application/octet-stream",
+      });
+
+      // Playlist m3u8 nhỏ → bỏ qua, thử candidate khác
+      if (blob.size < 64_000) {
+        const peek = await blob.slice(0, 400).text().catch(() => "");
+        if (isLikelyPlaylist(peek)) continue;
+      }
+
+      if (
+        !isLikelyVideoBlob(blob, contentType) &&
+        /\.m3u8/i.test(candidate) &&
+        candidates.some((c) => c !== candidate)
+      ) {
+        continue;
+      }
+
       onProgress?.(1);
-      return "opened";
+      triggerSave(new Blob([blob], { type: "video/mp4" }), mp4Name);
+      return "saved";
     } catch {
-      return "failed";
+      if (signal?.aborted) return "failed";
+      continue;
     }
+  }
+
+  // Fallback: mở tab / gắn download .mp4
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.download = mp4Name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    onProgress?.(1);
+    return "opened";
+  } catch {
+    return "failed";
   }
 }
 
@@ -192,7 +284,8 @@ function triggerSave(blob: Blob, fileName: string) {
   const href = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = href;
-  a.download = fileName.replace(/[^\w.\-() ]+/g, "_") || "opus-video";
+  a.download = ensureMp4FileName(fileName);
+  a.type = "video/mp4";
   document.body.appendChild(a);
   a.click();
   a.remove();

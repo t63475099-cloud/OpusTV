@@ -1,12 +1,12 @@
 /**
  * Family Plan / Shared Entitlement — server service (Bước 2).
- * Schema + rules: Step 1 (max_members default 5, no slot hold on invite/request, 24h re-invite cooldown).
+ * Schema + rules: max_members default 20, no slot hold on invite/request, 24h re-invite cooldown.
  */
 
 import { sql } from "@/lib/neonSql";
 import { isVipActive } from "@/lib/vipCatalog";
 
-export const FAMILY_DEFAULT_MAX_MEMBERS = 5;
+export const FAMILY_DEFAULT_MAX_MEMBERS = 20;
 export const FAMILY_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const FAMILY_REINVITE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
@@ -148,7 +148,7 @@ export async function ensureFamilyTables(): Promise<void> {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       owner_user_id INT NOT NULL,
       name TEXT NOT NULL,
-      max_members INT NOT NULL DEFAULT 5,
+      max_members INT NOT NULL DEFAULT 20,
       status TEXT NOT NULL DEFAULT 'ACTIVE',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -216,8 +216,19 @@ export async function ensureFamilyTables(): Promise<void> {
   `;
   await sql`CREATE INDEX IF NOT EXISTS family_audit_group_idx ON family_audit_logs (group_id, created_at DESC)`;
 
+  try {
+    await sql`
+      UPDATE family_groups
+      SET max_members = 20
+      WHERE max_members < 20 AND status = 'ACTIVE'
+    `;
+  } catch {
+    /* ignore */
+  }
+
   tablesReady = true;
 }
+
 
 async function writeAudit(
   groupId: string | null,
@@ -645,7 +656,7 @@ export async function createFamilyGroup(
       ok: false,
       code: "TIER_TOO_LOW",
       error:
-        "Gói gia đình chỉ dành cho key từ 6 tháng trở lên (6 Tháng, 1 Năm, 3 Năm, 10 Năm hoặc Vĩnh viễn). Gia hạn/mua key đủ hạng tại /mua-key.",
+        "Cần key từ 6 tháng trở lên. Mua tại /mua-key.",
     };
   }
 
@@ -658,13 +669,54 @@ export async function createFamilyGroup(
     };
   }
 
+  // Nhóm ACTIVE sẵn → trả về nhóm (UI refresh), không báo lỗi mơ hồ.
   const owned = await getActiveGroupForOwner(actorUserId);
   if (owned) {
-    return {
-      ok: false,
-      code: "ALREADY_OWNER",
-      error: "Bạn đã là chủ một nhóm gia đình đang hoạt động.",
+    await ensureOwnerMembership(owned.id, actorUserId);
+    if (owned.maxMembers !== maxMembers || owned.name !== name) {
+      await sql`
+        UPDATE family_groups
+        SET name = ${name}, max_members = ${maxMembers}, updated_at = NOW()
+        WHERE id = ${owned.id}::uuid
+      `;
+    }
+    const refreshed = (await getActiveGroupForOwner(actorUserId)) || owned;
+    return { ok: true, data: { group: refreshed } };
+  }
+
+  // Đã từng có nhóm (DISBANDED / SUSPENDED) — unique owner_user_id: kích hoạt lại.
+  const anyRows = (await sql`
+    SELECT * FROM family_groups
+    WHERE owner_user_id = ${actorUserId}
+    ORDER BY created_at DESC
+    LIMIT 1
+  `) as SqlRow[];
+
+  if (anyRows[0]) {
+    const prev = mapGroup(anyRows[0]);
+    await sql`
+      UPDATE family_groups
+      SET
+        name = ${name},
+        max_members = ${maxMembers},
+        status = 'ACTIVE',
+        disbanded_at = NULL,
+        updated_at = NOW()
+      WHERE id = ${prev.id}::uuid
+    `;
+    await ensureOwnerMembership(prev.id, actorUserId);
+    await writeAudit(prev.id, actorUserId, "REACTIVATE_GROUP", actorUserId, {
+      name,
+      maxMembers,
+    });
+    const group = (await getGroupById(prev.id)) || {
+      ...prev,
+      name,
+      maxMembers,
+      status: "ACTIVE" as FamilyGroupStatus,
+      disbandedAt: null,
     };
+    return { ok: true, data: { group } };
   }
 
   try {
@@ -675,39 +727,63 @@ export async function createFamilyGroup(
     `) as SqlRow[];
 
     const group = mapGroup(inserted[0]);
-
-    await sql`
-      INSERT INTO family_memberships (
-        group_id, user_id, role, status, invited_by_user_id, direction, responded_at
-      )
-      VALUES (
-        ${group.id}::uuid,
-        ${actorUserId},
-        'OWNER',
-        'ACTIVE',
-        ${actorUserId},
-        'OWNER_INVITE',
-        NOW()
-      )
-    `;
-
+    await ensureOwnerMembership(group.id, actorUserId);
     await writeAudit(group.id, actorUserId, "CREATE_GROUP", actorUserId, {
       name,
       maxMembers,
     });
-
     return { ok: true, data: { group } };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (/unique|duplicate/i.test(msg)) {
+      const again = await getActiveGroupForOwner(actorUserId);
+      if (again) {
+        await ensureOwnerMembership(again.id, actorUserId);
+        return { ok: true, data: { group: again } };
+      }
       return {
         ok: false,
         code: "ALREADY_OWNER",
-        error: "Bạn đã là chủ một nhóm gia đình.",
+        error: "Không tạo được nhóm. Thử tải lại trang.",
       };
     }
     return { ok: false, code: "DB", error: msg };
   }
+}
+
+/** Đảm bảo có membership OWNER ACTIVE cho chủ nhóm. */
+async function ensureOwnerMembership(groupId: string, ownerUserId: number): Promise<void> {
+  const existing = (await sql`
+    SELECT id, status FROM family_memberships
+    WHERE group_id = ${groupId}::uuid
+      AND user_id = ${ownerUserId}
+      AND role = 'OWNER'
+    LIMIT 1
+  `) as SqlRow[];
+  if (existing[0]) {
+    if (asString(existing[0].status) !== "ACTIVE") {
+      await sql`
+        UPDATE family_memberships
+        SET status = 'ACTIVE', responded_at = NOW()
+        WHERE id = ${asString(existing[0].id)}::uuid
+      `;
+    }
+    return;
+  }
+  await sql`
+    INSERT INTO family_memberships (
+      group_id, user_id, role, status, invited_by_user_id, direction, responded_at
+    )
+    VALUES (
+      ${groupId}::uuid,
+      ${ownerUserId},
+      'OWNER',
+      'ACTIVE',
+      ${ownerUserId},
+      'OWNER_INVITE',
+      NOW()
+    )
+  `;
 }
 
 /** Owner gửi lời mời tới username hoặc UID. */

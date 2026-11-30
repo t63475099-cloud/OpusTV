@@ -330,11 +330,10 @@ export default function FamilyPlanPanel() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Gói gia đình</h1>
         <p className="mt-1 text-xs text-zinc-500">
-          Chỉ chủ nhóm có key từ <span className="text-zinc-300">6 tháng trở lên</span> mới tạo và chia sẻ Pro.
-          Thành viên nhận Pro kế thừa khi chủ nhóm còn đủ điều kiện.
+          Key từ 6 tháng trở lên · tối đa 20 thành viên
         </p>
           <p className="mt-1 text-sm text-foreground-muted">
-            Chia sẻ Pro trong nhóm. Tối đa {group?.maxMembers ?? 5} thành viên (không tính chủ nhóm).
+            Tối đa {group?.maxMembers ?? 20} thành viên (không tính chủ nhóm).
           </p>
         </div>
         <button
@@ -373,7 +372,7 @@ export default function FamilyPlanPanel() {
         <p className="mt-2 text-[15px] font-semibold text-foreground">{accessLabel(access)}</p>
         {access?.source === "family" && !access.ownerHasPro ? (
           <p className="mt-1 text-xs text-amber-300">
-            Chủ nhóm đang không còn Pro — quyền kế thừa tạm thời không hiệu lực.
+            Chủ nhóm hết Pro — thành viên tạm không dùng được Pro chia sẻ.
           </p>
         ) : null}
         {access?.personalExpiresAt && access.source === "personal" && !access.isLifetime ? (
@@ -640,7 +639,7 @@ export default function FamilyPlanPanel() {
               <div className="rounded-2xl border border-red-500/25 bg-red-500/5 p-4">
                 <h3 className="text-sm font-semibold text-red-200">Giải tán nhóm</h3>
                 <p className="mt-1 text-xs text-foreground-muted">
-                  Mọi thành viên mất quyền Pro kế thừa ngay. Thao tác không hoàn tác.
+                  Giải tán nhóm: mọi thành viên mất Pro chia sẻ ngay.
                 </p>
                 {!disbandConfirm ? (
                   <button
@@ -683,7 +682,7 @@ export default function FamilyPlanPanel() {
             <div className="rounded-2xl border border-border bg-surface p-4">
               <h3 className="text-sm font-semibold text-foreground">Rời nhóm</h3>
               <p className="mt-1 text-xs text-foreground-muted">
-                Sau khi rời, bạn mất Pro kế thừa từ chủ nhóm (trừ khi còn Pro cá nhân).
+                Rời nhóm sẽ mất Pro chia sẻ (nếu không có Pro riêng).
               </p>
               <button
                 type="button"
@@ -712,7 +711,7 @@ export default function FamilyPlanPanel() {
               Tạo nhóm gia đình
             </h2>
             <p className="mt-1 text-xs text-foreground-muted">
-              Cần đang có Pro cá nhân. Bạn sẽ là chủ nhóm và có thể mời tối đa 5 thành viên.
+              Cần Pro (key từ 6 tháng). Mời tối đa 20 thành viên.
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <input
@@ -752,7 +751,7 @@ export default function FamilyPlanPanel() {
               Xin tham gia nhóm
             </h2>
             <p className="mt-1 text-xs text-foreground-muted">
-              Nhập username hoặc UID của chủ nhóm. Chủ nhóm sẽ duyệt hoặc từ chối.
+              Username hoặc UID chủ nhóm.
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <input
@@ -815,8 +814,7 @@ export default function FamilyPlanPanel() {
       ) : null}
 
       <p className="px-1 text-center text-[11px] leading-relaxed text-foreground-subtle">
-        Quyền Pro kế thừa chỉ còn khi chủ nhóm còn Pro và bạn vẫn trong nhóm. Rời nhóm hoặc bị xóa sẽ
-        mất quyền kế thừa ngay.
+        Pro chia sẻ hết khi rời nhóm hoặc chủ nhóm hết Pro.
       </p>
     </div>
   );

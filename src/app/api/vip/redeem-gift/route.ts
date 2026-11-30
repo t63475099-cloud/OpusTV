@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/lib/neonSql";
 import { ensureVipTables } from "@/lib/vipDb";
-import { getVipTier, stackVipExpiry } from "@/lib/vipCatalog";
+import { getVipTier, stackVipExpiry } from "@/lib/vipCatalog"
+import { markFamilyPlanEligibleFromTier } from "@/lib/familyPlan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -133,6 +134,20 @@ export async function POST(req: NextRequest) {
         WHERE lower(username) = ${username}
       `;
       isLifetime = false;
+    }
+
+    // Family Plan: key ≥ 6 tháng (6M/1Y/3Y/10Y/LIFE)
+    try {
+      const uidRows = (await sql`
+        SELECT id FROM users WHERE lower(username) = ${username} LIMIT 1
+      `) as Array<{ id: number }>;
+      const uid = uidRows[0]?.id;
+      if (uid) {
+        const tierForFamily = lifetime ? "LIFETIME" : vipTierKey || null;
+        await markFamilyPlanEligibleFromTier(Number(uid), tierForFamily);
+      }
+    } catch {
+      /* không chặn redeem */
     }
 
     return NextResponse.json({

@@ -10,8 +10,10 @@ export const FAMILY_DEFAULT_MAX_MEMBERS = 5;
 export const FAMILY_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const FAMILY_REINVITE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-/** Gói key đủ điều kiện làm chủ nhóm: từ 6 tháng trở lên (khớp mua-key). */
+/** Ngưỡng nhận diện gói dài (6 tháng) lúc kích hoạt — không dùng để chặn giữa kỳ. */
 export const FAMILY_OWNER_MIN_REMAINING_SEC = 180 * 24 * 60 * 60; // 6 tháng
+/** Sai số đồng hồ / stacking: coi như vừa kích hoạt 6M nếu còn ≥ 177 ngày. */
+export const FAMILY_OWNER_ACTIVATE_DETECT_SEC = 177 * 24 * 60 * 60;
 export const FAMILY_OWNER_ELIGIBLE_TIERS = [
   "6M",
   "1Y",
@@ -20,6 +22,12 @@ export const FAMILY_OWNER_ELIGIBLE_TIERS = [
   "LIFETIME",
   "LIFE",
 ] as const;
+
+export function isFamilyEligibleTierCode(code: string | null | undefined): boolean {
+  if (!code) return false;
+  const c = String(code).trim().toUpperCase();
+  return (FAMILY_OWNER_ELIGIBLE_TIERS as readonly string[]).includes(c);
+}
 
 export type FamilyGroupStatus = "ACTIVE" | "SUSPENDED" | "DISBANDED";
 export type FamilyMemberRole = "OWNER" | "MEMBER";
@@ -259,7 +267,18 @@ type PersonalVip = {
 };
 
 export async function loadPersonalVip(userId: number): Promise<PersonalVip | null> {
-  // Truy vấn tối thiểu — tránh SELECT cột có thể chưa tồn tại trên mọi môi trường Neon.
+  // Đảm bảo cột đánh dấu hạng key đủ điều kiện Family (idempotent).
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS family_plan_eligible BOOLEAN DEFAULT FALSE`;
+  } catch {
+    /* ignore */
+  }
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_tier_code TEXT`;
+  } catch {
+    /* ignore */
+  }
+
   let rows: SqlRow[] = [];
   try {
     rows = (await sql`
@@ -267,18 +286,33 @@ export async function loadPersonalVip(userId: number): Promise<PersonalVip | nul
         id,
         username,
         COALESCE(is_lifetime_vip, FALSE) AS is_lifetime_vip,
-        vip_expires_at::text AS vip_expires_at
+        vip_expires_at::text AS vip_expires_at,
+        COALESCE(family_plan_eligible, FALSE) AS family_plan_eligible,
+        vip_tier_code
       FROM users
       WHERE id = ${userId}
       LIMIT 1
     `) as SqlRow[];
   } catch {
-    rows = (await sql`
-      SELECT id, username
-      FROM users
-      WHERE id = ${userId}
-      LIMIT 1
-    `) as SqlRow[];
+    try {
+      rows = (await sql`
+        SELECT
+          id,
+          username,
+          COALESCE(is_lifetime_vip, FALSE) AS is_lifetime_vip,
+          vip_expires_at::text AS vip_expires_at
+        FROM users
+        WHERE id = ${userId}
+        LIMIT 1
+      `) as SqlRow[];
+    } catch {
+      rows = (await sql`
+        SELECT id, username
+        FROM users
+        WHERE id = ${userId}
+        LIMIT 1
+      `) as SqlRow[];
+    }
   }
 
   const r = rows[0];
@@ -287,21 +321,57 @@ export async function loadPersonalVip(userId: number): Promise<PersonalVip | nul
   const isLifetime = Boolean(r.is_lifetime_vip);
   const expiresAt = asStringOrNull(r.vip_expires_at);
   const hasPro = isVipActive({ isLifetime, expiresAtIso: expiresAt });
-
-  // Trạng thái khóa tài khoản: mặc định false ở Bước 2 (chưa gắn bảng ban thống nhất).
   const locked = false;
+  const tierCode = asStringOrNull(r.vip_tier_code);
+  let flagEligible = Boolean(r.family_plan_eligible);
 
   let remainingSec = 0;
   if (isLifetime) {
-    remainingSec = FAMILY_OWNER_MIN_REMAINING_SEC * 100; // coi như vô hạn cho so sánh
+    remainingSec = FAMILY_OWNER_MIN_REMAINING_SEC * 100;
   } else if (expiresAt) {
     const ms = new Date(expiresAt).getTime() - Date.now();
     remainingSec = Math.max(0, Math.floor(ms / 1000));
   }
 
-  // Chủ nhóm / chia sẻ Pro gia đình: lifetime hoặc còn ít nhất 6 tháng (đồng bộ gói key 6M+).
+  // Auto-heal: vừa / đang dùng gói dài (còn ≥ ~6 tháng trừ sai số) hoặc tier code 6M+.
+  const looksLikeLongPack =
+    isLifetime ||
+    isFamilyEligibleTierCode(tierCode) ||
+    remainingSec >= FAMILY_OWNER_ACTIVATE_DETECT_SEC;
+
+  if (hasPro && looksLikeLongPack && !flagEligible) {
+    flagEligible = true;
+    try {
+      await sql`
+        UPDATE users
+        SET family_plan_eligible = TRUE
+        WHERE id = ${userId}
+      `;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Hết Pro → tắt cờ (lần load sau).
+  if (!hasPro && flagEligible) {
+    flagEligible = false;
+    try {
+      await sql`
+        UPDATE users
+        SET family_plan_eligible = FALSE
+        WHERE id = ${userId}
+      `;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Đủ điều kiện Family: còn Pro cá nhân và (lifetime | cờ hạng 6M+ | tier code hợp lệ).
+  // Cờ giữ nguyên suốt thời hạn Pro kể cả khi còn < 180 ngày (giữa kỳ key 6 tháng).
   const familyEligible =
-    hasPro && !locked && (isLifetime || remainingSec >= FAMILY_OWNER_MIN_REMAINING_SEC);
+    hasPro &&
+    !locked &&
+    (isLifetime || flagEligible || isFamilyEligibleTierCode(tierCode));
 
   return {
     hasPro,
@@ -312,6 +382,31 @@ export async function loadPersonalVip(userId: number): Promise<PersonalVip | nul
     remainingSec,
     familyEligible,
   };
+}
+
+/** Gọi khi kích hoạt key / gift — đánh dấu user đủ hạng Family nếu tier ≥ 6M. */
+export async function markFamilyPlanEligibleFromTier(
+  userId: number,
+  tierCode: string | null | undefined,
+): Promise<void> {
+  if (!userId || !isFamilyEligibleTierCode(tierCode)) return;
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS family_plan_eligible BOOLEAN DEFAULT FALSE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_tier_code TEXT`;
+  } catch {
+    /* ignore */
+  }
+  try {
+    await sql`
+      UPDATE users
+      SET
+        family_plan_eligible = TRUE,
+        vip_tier_code = ${String(tierCode).trim().toUpperCase()}
+      WHERE id = ${userId}
+    `;
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
